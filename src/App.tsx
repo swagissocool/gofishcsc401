@@ -146,7 +146,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!game.started || game.finished || game.turn !== "computer" || computerThinking) return;
+    if (!game.started || game.finished || game.turn !== "computer") return;
     setComputerThinking(true);
     const timer = window.setTimeout(() => {
       setGame((current) => {
@@ -208,7 +208,7 @@ export default function App() {
       setComputerThinking(false);
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [game, computerThinking]);
+  }, [game]);
 
   useEffect(() => {
     if (!game.started || game.finished || game.turn !== "player" || game.player.length > 0 || game.deck.length === 0) return;
