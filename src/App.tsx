@@ -1,241 +1,287 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 type Suit = "hearts" | "diamonds" | "clubs" | "spades";
 type Rank = "A" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "J" | "Q" | "K";
 type Card = { id: number; rank: Rank; suit: Suit };
+type Game = {
+  player: Card[];
+  computer: Card[];
+  deck: Card[];
+  playerBooks: Rank[];
+  computerBooks: Rank[];
+  turn: "player" | "computer";
+  message: string;
+  started: boolean;
+  finished: boolean;
+};
 
 const ranks: Rank[] = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
 const suits: Suit[] = ["hearts", "diamonds", "clubs", "spades"];
+const rankFiles: Record<Rank, string> = { A: "ace", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6", "7": "7", "8": "8", "9": "9", "10": "10", J: "jack", Q: "queen", K: "king" };
+const rankLabels: Record<Rank, string> = { A: "Aces", "2": "2s", "3": "3s", "4": "4s", "5": "5s", "6": "6s", "7": "7s", "8": "8s", "9": "9s", "10": "10s", J: "Jacks", Q: "Queens", K: "Kings" };
+const cardBack = "https://raw.githubusercontent.com/AustinGabriel/Public-Domain-and-CC0-Playing-Cards/main/png%20cards/card%20backs/card%20back%20blue.png";
 
-function makeDeck(): Card[] {
-  const deck: Card[] = [];
-  let id = 0;
-  for (const suit of suits) {
-    for (const rank of ranks) {
-      deck.push({ id, rank, suit });
-      id += 1;
-    }
-  }
-  return deck;
-}
-
-function shuffleCards(cards: Card[]): Card[] {
+function shuffle(cards: Card[]): Card[] {
   const shuffled = [...cards];
   for (let i = shuffled.length - 1; i > 0; i -= 1) {
-    const randomIndex = Math.floor(Math.random() * (i + 1));
-    const temporaryCard = shuffled[i];
-    shuffled[i] = shuffled[randomIndex];
-    shuffled[randomIndex] = temporaryCard;
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
   return shuffled;
 }
 
-function getCardImage(card: Card): string {
-  const rankNames: Record<Rank, string> = {
-    A: "ace", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6",
-    "7": "7", "8": "8", "9": "9", "10": "10", J: "jack", Q: "queen", K: "king"
+function createGame(): Game {
+  const cards: Card[] = [];
+  let id = 0;
+  for (const suit of suits) {
+    for (const rank of ranks) {
+      cards.push({ id, rank, suit });
+      id += 1;
+    }
+  }
+  const deck = shuffle(cards);
+  return {
+    player: deck.slice(0, 7),
+    computer: deck.slice(7, 14),
+    deck: deck.slice(14),
+    playerBooks: [],
+    computerBooks: [],
+    turn: "player",
+    message: "Your turn! Choose a rank you have and ask the computer for it.",
+    started: true,
+    finished: false
   };
-  const fileName = rankNames[card.rank] + " of " + card.suit + ".png";
-  return "https://raw.githubusercontent.com/AustinGabriel/Public-Domain-and-CC0-Playing-Cards/f433681a3fe42708105a73def58f1105f7e92bff/png%20cards/" + encodeURIComponent(fileName);
 }
 
-function App() {
-  const [playerHand, setPlayerHand] = useState<Card[]>([]);
-  const [computerHand, setComputerHand] = useState<Card[]>([]);
-  const [deck, setDeck] = useState<Card[]>([]);
-  const [playerBooks, setPlayerBooks] = useState<Rank[]>([]);
-  const [computerBooks, setComputerBooks] = useState<Rank[]>([]);
-  const [message, setMessage] = useState("Press New Game to shuffle and deal the cards.");
-  const [started, setStarted] = useState(false);
-  const [gameOver, setGameOver] = useState(false);
-  const [busy, setBusy] = useState(false);
+function imageForCard(card: Card): string {
+  const fileName = rankFiles[card.rank] + " of " + card.suit + ".png";
+  return "https://raw.githubusercontent.com/AustinGabriel/Public-Domain-and-CC0-Playing-Cards/main/png%20cards/card%20fronts/" + card.suit + "/" + encodeURIComponent(fileName);
+}
 
-  function collectBooks(hand: Card[]): { hand: Card[]; books: Rank[] } {
-    let remainingCards = [...hand];
-    const newBooks: Rank[] = [];
-    for (const rank of ranks) {
-      const matchingCards = remainingCards.filter((card) => card.rank === rank);
-      if (matchingCards.length === 4) {
-        newBooks.push(rank);
-        remainingCards = remainingCards.filter((card) => card.rank !== rank);
-      }
+function collectBooks(hand: Card[], existingBooks: Rank[]) {
+  let remaining = [...hand];
+  const books = [...existingBooks];
+  for (const rank of ranks) {
+    if (remaining.filter((card) => card.rank === rank).length === 4 && !books.includes(rank)) {
+      remaining = remaining.filter((card) => card.rank !== rank);
+      books.push(rank);
     }
-    return { hand: remainingCards, books: newBooks };
   }
+  return { hand: remaining, books };
+}
 
-  function finishIfNeeded(pBooks: Rank[], cBooks: Rank[], pHand: Card[], cHand: Card[], cardsLeft: Card[]) {
-    if (pBooks.length + cBooks.length === 13 || (pHand.length === 0 && cHand.length === 0 && cardsLeft.length === 0)) {
-      setGameOver(true);
-      if (pBooks.length > cBooks.length) setMessage("You win! Great job collecting " + pBooks.length + " books!");
-      else if (cBooks.length > pBooks.length) setMessage("The computer wins this time. Try another round!");
-      else setMessage("It's a tie! You both collected " + pBooks.length + " books.");
-      return true;
-    }
-    return false;
+function drawCard(deck: Card[], hand: Card[]) {
+  if (deck.length === 0) return { deck, hand, card: undefined as Card | undefined };
+  const card = deck[0];
+  return { deck: deck.slice(1), hand: [...hand, card], card };
+}
+
+function finishGame(game: Game): Game {
+  const totalBooks = game.playerBooks.length + game.computerBooks.length;
+  if (totalBooks === 13 || (game.deck.length === 0 && (game.player.length === 0 || game.computer.length === 0))) {
+    let message = "It's a tie!";
+    if (game.playerBooks.length > game.computerBooks.length) message = "You win! You collected more books.";
+    if (game.computerBooks.length > game.playerBooks.length) message = "The computer wins this round.";
+    return { ...game, finished: true, message: message + " Final score: you " + game.playerBooks.length + " — computer " + game.computerBooks.length + "." };
   }
+  return game;
+}
+
+function CardImage({ card, onClick, disabled }: { card: Card; onClick?: () => void; disabled?: boolean }) {
+  return (
+    <button className="card-button" onClick={onClick} disabled={disabled || !onClick} aria-label={"Ask for " + rankLabels[card.rank]}>
+      <img className="playing-card" src={imageForCard(card)} alt={card.rank + " of " + card.suit} />
+    </button>
+  );
+}
+
+export default function App() {
+  const [game, setGame] = useState<Game>({
+    player: [], computer: [], deck: [], playerBooks: [], computerBooks: [],
+    turn: "player", message: "Press New Game to shuffle and deal the cards.", started: false, finished: false
+  });
+  const [computerThinking, setComputerThinking] = useState(false);
+
+  const playerRanks = useMemo(
+    () => ranks.filter((rank) => game.player.some((card) => card.rank === rank)),
+    [game.player]
+  );
 
   function startGame() {
-    const shuffled = shuffleCards(makeDeck());
-    const player = shuffled.slice(0, 7);
-    const computer = shuffled.slice(7, 14);
-    const drawPile = shuffled.slice(14);
-    setPlayerHand(player);
-    setComputerHand(computer);
-    setDeck(drawPile);
-    setPlayerBooks([]);
-    setComputerBooks([]);
-    setStarted(true);
-    setGameOver(false);
-    setBusy(false);
-    setMessage("Your turn! Choose a rank from your hand and ask the computer.");
-  }
-
-  function drawOne(cards: Card[]): { drawn: Card[]; rest: Card[] } {
-    if (cards.length === 0) return { drawn: [], rest: cards };
-    return { drawn: [cards[0]], rest: cards.slice(1) };
-  }
-
-  function computerTurn(pHand: Card[], cHand: Card[], cards: Card[], pBooks: Rank[], cBooks: Rank[]) {
-    if (cHand.length === 0 && cards.length > 0) {
-      const draw = drawOne(cards);
-      cHand = [...cHand, ...draw.drawn];
-      cards = draw.rest;
-    }
-    if (cHand.length === 0) {
-      finishIfNeeded(pBooks, cBooks, pHand, cHand, cards);
-      setBusy(false);
-      return;
-    }
-
-    const possibleRanks = Array.from(new Set(cHand.map((card) => card.rank)));
-    const askedRank = possibleRanks[Math.floor(Math.random() * possibleRanks.length)];
-    const matches = pHand.filter((card) => card.rank === askedRank);
-    let nextComputerHand = [...cHand];
-    let nextPlayerHand = [...pHand];
-    let nextMessage = "The computer asks you for " + askedRank + "s.";
-
-    if (matches.length > 0) {
-      nextPlayerHand = nextPlayerHand.filter((card) => card.rank !== askedRank);
-      nextComputerHand = [...nextComputerHand, ...matches];
-      nextMessage += " You had " + matches.length + "! The computer gets them.";
-    } else {
-      const draw = drawOne(cards);
-      cards = draw.rest;
-      nextComputerHand = [...nextComputerHand, ...draw.drawn];
-      nextMessage += " You say Go Fish!";
-      if (draw.drawn.length > 0) nextMessage += " The computer draws a card.";
-    }
-
-    const collected = collectBooks(nextComputerHand);
-    nextComputerHand = collected.hand;
-    const nextComputerBooks = [...cBooks, ...collected.books];
-    if (collected.books.length > 0) nextMessage += " The computer completed a book of " + collected.books.join(", ") + "s!";
-
-    setPlayerHand(nextPlayerHand);
-    setComputerHand(nextComputerHand);
-    setDeck(cards);
-    setComputerBooks(nextComputerBooks);
-    setPlayerBooks(pBooks);
-    if (!finishIfNeeded(pBooks, nextComputerBooks, nextPlayerHand, nextComputerHand, cards)) {
-      setMessage(nextMessage + " Your turn!");
-    }
-    setBusy(false);
+    setComputerThinking(false);
+    setGame(createGame());
   }
 
   function askForRank(rank: Rank) {
-    if (!started || gameOver || busy) return;
-    setBusy(true);
-    const matches = computerHand.filter((card) => card.rank === rank);
-    let nextPlayerHand = [...playerHand];
-    let nextComputerHand = [...computerHand];
-    let nextDeck = [...deck];
-    let nextMessage = "You ask for " + rank + "s.";
-
+    if (!game.started || game.finished || game.turn !== "player" || computerThinking) return;
+    const matches = game.computer.filter((card) => card.rank === rank);
     if (matches.length > 0) {
-      nextComputerHand = nextComputerHand.filter((card) => card.rank !== rank);
-      nextPlayerHand = [...nextPlayerHand, ...matches];
-      nextMessage += " The computer gives you " + matches.length + " card(s)!";
+      const computer = game.computer.filter((card) => card.rank !== rank);
+      const collected = collectBooks([...game.player, ...matches], game.playerBooks);
+      const next = finishGame({
+        ...game,
+        player: collected.hand,
+        computer,
+        playerBooks: collected.books,
+        message: "Yes! The computer had " + matches.length + " " + rankLabels[rank] + ". You get another turn!",
+        turn: "player"
+      });
+      setGame(next);
     } else {
-      const draw = drawOne(nextDeck);
-      nextDeck = draw.rest;
-      nextPlayerHand = [...nextPlayerHand, ...draw.drawn];
-      nextMessage += " Go Fish!";
-      if (draw.drawn.length > 0) nextMessage += " You drew a card.";
-      else nextMessage += " The draw pile is empty.";
+      const drawn = drawCard(game.deck, game.player);
+      const collected = collectBooks(drawn.hand, game.playerBooks);
+      const drewRequestedRank = drawn.card?.rank === rank;
+      const next = finishGame({
+        ...game,
+        deck: drawn.deck,
+        player: collected.hand,
+        playerBooks: collected.books,
+        turn: drewRequestedRank ? "player" : "computer",
+        message: drawn.card
+          ? "Go fish! You drew a " + drawn.card.rank + " of " + drawn.card.suit + "." + (drewRequestedRank ? " You drew the rank you asked for, so you go again!" : " The computer's turn.")
+          : "Go fish! The draw pile is empty. The computer's turn."
+      });
+      setGame(next);
     }
-
-    const collected = collectBooks(nextPlayerHand);
-    nextPlayerHand = collected.hand;
-    const nextPlayerBooks = [...playerBooks, ...collected.books];
-    if (collected.books.length > 0) nextMessage += " You completed a book of " + collected.books.join(", ") + "s!";
-
-    setPlayerHand(nextPlayerHand);
-    setComputerHand(nextComputerHand);
-    setDeck(nextDeck);
-    setPlayerBooks(nextPlayerBooks);
-    if (finishIfNeeded(nextPlayerBooks, computerBooks, nextPlayerHand, nextComputerHand, nextDeck)) {
-      setBusy(false);
-      return;
-    }
-    setMessage(nextMessage);
-    window.setTimeout(() => computerTurn(nextPlayerHand, nextComputerHand, nextDeck, nextPlayerBooks, computerBooks), 900);
   }
 
-  const playerRanks = ranks.filter((rank) => playerHand.some((card) => card.rank === rank));
-  const backImage = "https://raw.githubusercontent.com/AustinGabriel/Public-Domain-and-CC0-Playing-Cards/f433681a3fe42708105a73def58f1105f7e92bff/png%20cards/card%20back%20blue.png";
+  useEffect(() => {
+    if (!game.started || game.finished || game.turn !== "computer" || computerThinking) return;
+    setComputerThinking(true);
+    const timer = window.setTimeout(() => {
+      setGame((current) => {
+        if (current.finished || current.turn !== "computer") return current;
+
+        let computerHand = [...current.computer];
+        let deck = [...current.deck];
+        let playerHand = [...current.player];
+        let message = "";
+
+        if (computerHand.length === 0 && deck.length > 0) {
+          const drawn = drawCard(deck, computerHand);
+          deck = drawn.deck;
+          computerHand = drawn.hand;
+          message = "The computer had no cards, so it drew one. ";
+        }
+
+        if (computerHand.length === 0) {
+          return finishGame({ ...current, deck, turn: "player", message: "The computer cannot draw any more cards. Your turn!" });
+        }
+
+        const choices = ranks.filter((rank) => computerHand.some((card) => card.rank === rank));
+        const askedRank = choices[Math.floor(Math.random() * choices.length)];
+        const matches = playerHand.filter((card) => card.rank === askedRank);
+
+        if (matches.length > 0) {
+          playerHand = playerHand.filter((card) => card.rank !== askedRank);
+          computerHand = [...computerHand, ...matches];
+          const collected = collectBooks(computerHand, current.computerBooks);
+          computerHand = collected.hand;
+          const next = finishGame({
+            ...current,
+            player: playerHand,
+            computer: computerHand,
+            deck,
+            computerBooks: collected.books,
+            turn: "computer",
+            message: "The computer asked for " + rankLabels[askedRank] + " and took " + matches.length + " card(s). It gets another turn."
+          });
+          return next;
+        }
+
+        const drawn = drawCard(deck, computerHand);
+        deck = drawn.deck;
+        computerHand = drawn.hand;
+        const drewRequestedRank = drawn.card?.rank === askedRank;
+        const collected = collectBooks(computerHand, current.computerBooks);
+        computerHand = collected.hand;
+        return finishGame({
+          ...current,
+          player: playerHand,
+          computer: computerHand,
+          deck,
+          computerBooks: collected.books,
+          turn: drewRequestedRank ? "computer" : "player",
+          message: "The computer asked for " + rankLabels[askedRank] + ". You did not have any, so it went fish." + (drewRequestedRank ? " It drew the rank it asked for and goes again!" : " Your turn!")
+        });
+      });
+      setComputerThinking(false);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [game, computerThinking]);
+
+  useEffect(() => {
+    if (!game.started || game.finished || game.turn !== "player" || game.player.length > 0 || game.deck.length === 0) return;
+    const timer = window.setTimeout(() => {
+      setGame((current) => {
+        if (current.finished || current.turn !== "player" || current.player.length > 0 || current.deck.length === 0) return current;
+        const drawn = drawCard(current.deck, current.player);
+        return finishGame({
+          ...current,
+          deck: drawn.deck,
+          player: drawn.hand,
+          message: "Your hand was empty, so you drew a card. Your turn!"
+        });
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [game]);
+
+  const computerBacks = Math.min(game.computer.length, 10);
 
   return (
     <main className="page-shell">
       <header className="topbar">
         <div className="brand-mark">♠</div>
         <div><p className="eyebrow">A CLASSIC CARD GAME</p><h1>Go Fish!</h1></div>
-        <button className="new-game top-button" onClick={startGame}>New game</button>
+        <button className="new-game top-button" onClick={startGame}>New game ↻</button>
       </header>
 
+      <section className="score-strip">
+        <div className="score-item"><span className="score-icon">♡</span><div><small>YOUR BOOKS</small><strong>{game.playerBooks.length}</strong></div></div>
+        <div className="score-divider" />
+        <div className="score-item"><span className="score-icon computer-icon">♠</span><div><small>COMPUTER BOOKS</small><strong>{game.computerBooks.length}</strong></div></div>
+        <div className="deck-count">▤ {game.deck.length} cards in the pond</div>
+      </section>
+
       <section className="game-table">
-        <div className="table-heading">
-          <div><span className="eyebrow light">YOUR OPPONENT</span><h2>Computer</h2></div>
-          <div className="score-pill">Books <strong>{computerBooks.length}</strong></div>
-        </div>
-        <div className="opponent-cards" aria-label="Computer's hidden cards">
-          {computerHand.slice(0, 10).map((card) => <img key={card.id} className="back-card" src={backImage} alt="Face-down card" />)}
-          {computerHand.length > 10 && <span className="extra-cards">+{computerHand.length - 10}</span>}
-          {started && computerHand.length === 0 && <p className="empty-hand">No cards in hand</p>}
+        <div className="opponent-area">
+          <div className="player-label"><span className="avatar computer-avatar">🤖</span><div><strong>Computer</strong><small>{game.started ? game.computer.length + " cards" : "Waiting to play"}</small></div></div>
+          <div className="hidden-hand">
+            {Array.from({ length: computerBacks }, (_, index) => <div className="back-card" key={index} style={{ transform: "rotate(" + ((index - (computerBacks - 1) / 2) * 3) + "deg)" }}><img src={cardBack} alt="Face-down card" /></div>)}
+            {game.computer.length > computerBacks && <span className="extra-cards">+{game.computer.length - computerBacks}</span>}
+          </div>
+          <div className="books-row"><span>COMPUTER BOOKS</span>{game.computerBooks.length ? game.computerBooks.map((rank) => <b key={rank}>{rank}</b>) : <i>None yet</i>}</div>
         </div>
 
-        <div className="table-center">
-          <div className="pile">
-            <span className="pile-label">DRAW PILE</span>
-            {deck.length > 0 ? <div className="deck-stack"><img src={backImage} alt="Card back" /><span>{deck.length}</span></div> : <div className="empty-pile">Empty</div>}
-          </div>
-          <div className="table-message" role="status"><span className="message-sparkle">✦</span>{message}</div>
-          <div className="pile books-pile"><span className="pile-label">YOUR BOOKS</span><strong>{playerBooks.length} / 13</strong></div>
+        <div className="message-bar" role="status">
+          <span className="message-dot" />
+          <p>{computerThinking ? "The computer is thinking..." : game.message}</p>
         </div>
 
         <div className="player-area">
-          <div className="player-heading">
-            <div><span className="eyebrow light">YOUR HAND</span><h2>You <span className="hand-count">({playerHand.length} cards)</span></h2></div>
-            <div className="score-pill">Books <strong>{playerBooks.length}</strong></div>
+          <div className="hand-heading">
+            <div className="player-label"><span className="avatar player-avatar">☺</span><div><strong>Your hand</strong><small>{game.started ? game.player.length + " cards" : "Start a new game"}</small></div></div>
+            <span className="hint">{game.turn === "player" && game.started && !game.finished ? "Choose a rank below" : "Wait for your turn"}</span>
           </div>
-          <div className="hand-cards">
-            {playerHand.map((card) => <img key={card.id} className="playing-card" src={getCardImage(card)} alt={card.rank + " of " + card.suit} />)}
-            {started && playerHand.length === 0 && <p className="empty-hand">Your hand is empty</p>}
-            {!started && <p className="empty-hand">Your cards will appear here after you start.</p>}
+          <div className="player-hand">
+            {game.player.map((card) => <CardImage key={card.id} card={card} disabled={game.turn !== "player" || game.finished || computerThinking} onClick={() => askForRank(card.rank)} />)}
+            {game.started && game.player.length === 0 && <p className="empty-hand">Your hand is empty. Drawing a card...</p>}
+            {!game.started && <p className="empty-hand">Your cards will appear here when you start.</p>}
           </div>
-          <div className="ask-area">
-            <div><h3>Ask for a card</h3><p>Choose a rank that you already have in your hand.</p></div>
+          <div className="ask-panel">
+            <div><strong>Ask for a rank</strong><small>You can only ask for a rank already in your hand.</small></div>
             <div className="rank-buttons">
-              {playerRanks.map((rank) => <button key={rank} className="rank-button" disabled={!started || gameOver || busy} onClick={() => askForRank(rank)}>{rank}</button>)}
-              {started && playerRanks.length === 0 && <span className="no-ranks">No ranks to ask for — draw a card on your next turn.</span>}
+              {playerRanks.map((rank) => <button key={rank} disabled={game.turn !== "player" || game.finished || computerThinking} onClick={() => askForRank(rank)}>{rank}</button>)}
             </div>
           </div>
+          <div className="books-row player-books"><span>YOUR BOOKS</span>{game.playerBooks.length ? game.playerBooks.map((rank) => <b key={rank}>{rank}</b>) : <i>No books yet — collect four of a kind!</i>}</div>
         </div>
       </section>
 
-      {gameOver && <section className="result-panel"><div className="trophy">🏆</div><div><h2>Game over!</h2><p>{message}</p></div><button className="new-game" onClick={startGame}>Play again</button></section>}
-      <footer><span>Made for CSC 401</span><span>52 cards · 13 books · 1 winner</span></footer>
+      {game.finished && <section className="end-panel"><div className="trophy">🏆</div><div><h2>Game complete!</h2><p>{game.message}</p></div><button className="primary-button" onClick={startGame}>Play again</button></section>}
+
+      <footer><p>Made for CSC 401 · Card artwork: <a href="https://github.com/AustinGabriel/Public-Domain-and-CC0-Playing-Cards" target="_blank" rel="noreferrer">Public Domain & CC0 Playing Cards</a></p><span>♣ ♥ ♠ ♦</span></footer>
     </main>
   );
 }
-
-export default App;
