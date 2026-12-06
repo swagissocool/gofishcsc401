@@ -155,13 +155,10 @@ export default function App() {
         let computerHand = [...current.computer];
         let deck = [...current.deck];
         let playerHand = [...current.player];
-        let message = "";
-
         if (computerHand.length === 0 && deck.length > 0) {
           const drawn = drawCard(deck, computerHand);
           deck = drawn.deck;
           computerHand = drawn.hand;
-          message = "The computer had no cards, so it drew one. ";
         }
 
         if (computerHand.length === 0) {
