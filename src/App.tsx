@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { User } from "@supabase/supabase-js";
+import { supabase } from "./supabase";
 
 type Suit = "hearts" | "diamonds" | "clubs" | "spades";
 type Rank = "A" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "J" | "Q" | "K";
 type Card = { id: number; rank: Rank; suit: Suit };
 type Game = {
+  roundId: string;
   player: Card[];
   computer: Card[];
   deck: Card[];
@@ -41,6 +44,7 @@ function createGame(): Game {
   }
   const deck = shuffle(cards);
   return {
+    roundId: window.crypto.randomUUID(),
     player: deck.slice(0, 7),
     computer: deck.slice(7, 14),
     deck: deck.slice(14),
@@ -97,10 +101,107 @@ function CardImage({ card, onClick, disabled }: { card: Card; onClick?: () => vo
 
 export default function App() {
   const [game, setGame] = useState<Game>({
+    roundId: "",
     player: [], computer: [], deck: [], playerBooks: [], computerBooks: [],
     turn: "player", message: "Press New Game to shuffle and deal the cards.", started: false, finished: false
   });
   const [computerThinking, setComputerThinking] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authMessage, setAuthMessage] = useState("");
+  const [stats, setStats] = useState<{ games: number; wins: number; losses: number; ties: number; best: number } | null>(null);
+  const [saveMessage, setSaveMessage] = useState("");
+  const savedRoundIds = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!supabase) return;
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (error) setAuthMessage(error.message);
+      else setUser(data.session?.user ?? null);
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !user) {
+      setStats(null);
+      return;
+    }
+    const client = supabase;
+    let cancelled = false;
+    async function loadStats() {
+      const { data, error } = await client.from("game_results")
+        .select("player_books, outcome")
+        .eq("user_id", user!.id);
+      if (cancelled) return;
+      if (error) {
+        setAuthMessage("Couldn't load scores: " + error.message);
+        return;
+      }
+      const rows = data ?? [];
+      setStats({
+        games: rows.length,
+        wins: rows.filter((row) => row.outcome === "win").length,
+        losses: rows.filter((row) => row.outcome === "loss").length,
+        ties: rows.filter((row) => row.outcome === "tie").length,
+        best: Math.max(0, ...rows.map((row) => row.player_books as number))
+      });
+    }
+    void loadStats();
+    return () => { cancelled = true; };
+  }, [user]);
+
+  useEffect(() => {
+    if (!supabase || !user || !game.finished || !game.roundId || savedRoundIds.current.has(game.roundId)) return;
+    savedRoundIds.current.add(game.roundId);
+    const client = supabase;
+    const outcome = game.playerBooks.length > game.computerBooks.length ? "win" :
+      game.playerBooks.length < game.computerBooks.length ? "loss" : "tie";
+    const playerBooks = game.playerBooks.length;
+    setSaveMessage("Saving your result...");
+    void (async () => {
+      const { error } = await client.from("game_results").insert({
+        user_id: user.id,
+        player_books: playerBooks,
+        computer_books: game.computerBooks.length,
+        outcome
+      });
+      if (error) {
+        setSaveMessage("Result wasn't saved: " + error.message);
+        return;
+      }
+      setSaveMessage("Result saved to your account!");
+      setStats((previous) => previous ? ({
+        games: previous.games + 1,
+        wins: previous.wins + (outcome === "win" ? 1 : 0),
+        losses: previous.losses + (outcome === "loss" ? 1 : 0),
+        ties: previous.ties + (outcome === "tie" ? 1 : 0),
+        best: Math.max(previous.best, playerBooks)
+      }) : previous);
+    })();
+  }, [game, user]);
+
+  async function signIn() {
+    if (!supabase) {
+      setAuthMessage("GitHub login needs a Supabase project configured first. You can still play as a guest.");
+      return;
+    }
+    setAuthMessage("");
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "github",
+      options: { redirectTo: window.location.origin + import.meta.env.BASE_URL }
+    });
+    if (error) setAuthMessage(error.message);
+  }
+
+  async function signOut() {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signOut();
+    if (error) setAuthMessage(error.message);
+    else setAuthMessage("");
+  }
 
   const playerRanks = useMemo(
     () => ranks.filter((rank) => game.player.some((card) => card.rank === rank)),
@@ -109,6 +210,7 @@ export default function App() {
 
   function startGame() {
     setComputerThinking(false);
+    setSaveMessage("");
     setGame(createGame());
   }
 
@@ -231,9 +333,20 @@ export default function App() {
       <header className="topbar">
         <div className="brand-mark">♠</div>
         <div><p className="eyebrow">A CLASSIC CARD GAME</p><h1>Go Fish!</h1></div>
-        <button className="new-game top-button" onClick={startGame}>New game ↻</button>
+        <div className="top-actions">
+          {user ? (
+            <div className="account-actions">
+              <span className="signed-in-as">Signed in: {user.user_metadata?.user_name || user.user_metadata?.preferred_username || user.email || "Player"}</span>
+              <button className="login-button" onClick={signOut}>Sign out</button>
+            </div>
+          ) : (
+            <button className="login-button" onClick={signIn}>Sign in with GitHub</button>
+          )}
+          <button className="new-game top-button" onClick={startGame}>New game ↻</button>
+        </div>
       </header>
 
+      {authMessage && <p className="auth-message" role="alert">{authMessage}</p>}
       <section className="score-strip">
         <div className="score-item"><span className="score-icon">♡</span><div><small>YOUR BOOKS</small><strong>{game.playerBooks.length}</strong></div></div>
         <div className="score-divider" />
@@ -241,6 +354,16 @@ export default function App() {
         <div className="deck-count">▤ {game.deck.length} cards in the pond</div>
       </section>
 
+      {user && stats && (
+        <section className="account-stats" aria-label="Your saved game statistics">
+          <strong>My saved games</strong>
+          <span>Played: {stats.games}</span>
+          <span>Wins: {stats.wins}</span>
+          <span>Losses: {stats.losses}</span>
+          <span>Ties: {stats.ties}</span>
+          <span>Best books: {stats.best}</span>
+        </section>
+      )}
       <section className="game-table">
         <div className="opponent-area">
           <div className="player-label"><span className="avatar computer-avatar">🤖</span><div><strong>Computer</strong><small>{game.started ? game.computer.length + " cards" : "Waiting to play"}</small></div></div>
@@ -276,7 +399,7 @@ export default function App() {
         </div>
       </section>
 
-      {game.finished && <section className="end-panel"><div className="trophy">🏆</div><div><h2>Game complete!</h2><p>{game.message}</p></div><button className="primary-button" onClick={startGame}>Play again</button></section>}
+      {game.finished && <section className="end-panel"><div className="trophy">🏆</div><div><h2>Game complete!</h2><p>{game.message}</p>{user ? <p role="status">{saveMessage}</p> : <p>Guest game — sign in with GitHub to save future scores.</p>}</div><button className="primary-button" onClick={startGame}>Play again</button></section>}
 
       <footer><p>Made for CSC 401 · Card artwork: <a href="https://github.com/AustinGabriel/Public-Domain-and-CC0-Playing-Cards" target="_blank" rel="noreferrer">Public Domain & CC0 Playing Cards</a></p><span>♣ ♥ ♠ ♦</span></footer>
     </main>
